@@ -1,0 +1,37 @@
+=============================================
+   EXCEL AI ASSISTANT - INSTALACIJA
+=============================================
+
+KORACI:
+
+1. Dupli klik na "Install.bat"
+   (ili desni klik na Install.ps1 -> Run with PowerShell)
+
+2. Pricekaj dok se instalacija zavrsi
+
+3. Otvori Excel
+
+4. Vidjet ces "AI Assistant" dugme u Home tab-u (ribbon)
+
+5. Klikni na dugme i unesi svoj Anthropic API kljuc u Settings
+
+
+NAPOMENA O API KLJUCU:
+- Trebas Anthropic API kljuc za koristenje
+- Mozes ga dobiti na: https://console.anthropic.com
+- API kljuc se cuva lokalno na tvom racunaru
+- Nikada se ne salje nikome osim Anthropic-u
+
+
+PROBLEMI?
+
+Ako ne vidis dugme:
+1. Zatvori Excel potpuno
+2. Otvori Task Manager i zatvori sve Excel procese
+3. Otvori Excel ponovo
+
+Ako i dalje ne radi:
+- Pokreni "Uninstall.bat" i pokusaj ponovo
+
+
+=============================================

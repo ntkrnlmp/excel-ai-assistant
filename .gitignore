@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vercel
+.vercel/
+
+# Office Add-in dev
+*.log
+*.tmp
+
+# Certificates
+*.crt
+*.key
+*.pem
+
+# Claude
+.claude/
+
+# Reference/research files
+llmchat-reference/
+RESEARCH.md
+ARCHITECTURE.md
+
+# Temp scripts
+add-catalog.ps1
+fix-catalog.ps1
+register.ps1
+create-icons.js
+
+# Built installer zip (can be regenerated)
+ExcelAIAssistant-Installer.zip
+ExcelAIAssistant-Installer/

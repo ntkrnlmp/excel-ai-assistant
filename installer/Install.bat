@@ -1,0 +1,3 @@
+@echo off
+echo Pokrecem instalaciju Excel AI Assistant...
+powershell -ExecutionPolicy Bypass -File "%~dp0Install.ps1"
