@@ -1,22 +1,49 @@
+<p align="center">
+  <img src="assets/icon-80.png" width="80" height="80" alt="Excel AI Assistant icon">
+</p>
+
 # Excel AI Assistant
 
-Excel AI Assistant is an Office add-in that puts a conversational interface next to a workbook. It can inspect sheets, answer questions about selected data, and perform a small set of workbook operations through Office.js.
+[![CI](https://github.com/ntkrnlmp/excel-ai-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ntkrnlmp/excel-ai-assistant/actions/workflows/ci.yml)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-18-20232A?style=flat-square&logo=react&logoColor=61DAFB)](https://react.dev/)
+[![Office.js](https://img.shields.io/badge/Office.js-Excel-217346?style=flat-square&logo=microsoftexcel&logoColor=white)](https://learn.microsoft.com/office/dev/add-ins/excel/)
 
-The interesting part is not the chat panel. It is the boundary between model output and a live workbook. Earlier versions passed generated JavaScript to `AsyncFunction`. A regex rejected a handful of strings, but that did not make arbitrary code execution safe. The current implementation removes that path entirely. The model can only request named capabilities, and the user confirms every workbook mutation.
+A conversational Office add-in that can inspect an Excel workbook, answer questions about selected data, and request a controlled set of workbook operations through Office.js.
 
-## What it does
+The model never receives a generic JavaScript execution tool. It can request only named capabilities, inputs are validated before dispatch, and every workbook mutation requires user confirmation.
 
-- Reads workbook structure, ranges, tables, formulas, and charts
-- Writes ranges and formulas through typed Office.js functions
-- Creates tables, charts, and worksheets
-- Formats, sorts, and filters existing data
-- Keeps local conversation history and supports branching conversations
-- Handles images, text files, PDFs, and `.xlsx` workbooks as chat attachments
-- Records undo information for supported range and chart changes
+## Contents
 
-## Setup
+- [What it can do](#what-it-can-do)
+- [Quick start](#quick-start)
+- [Example workflow](#example-workflow)
+- [Capability boundary](#capability-boundary)
+- [Architecture](#architecture)
+- [Verification](#verification)
+- [Project structure](#project-structure)
+- [Deployment and data safety](#deployment-and-data-safety)
 
-You need Node.js 18 or newer, Microsoft Excel, and an Anthropic API key.
+## What it can do
+
+| Area | Supported operations |
+|---|---|
+| Workbook context | List sheets and tables, inspect the active sheet and selection |
+| Data access | Read ranges and table rows, inspect formulas, list charts |
+| Editing | Write values, set or repair formulas, format and autofit ranges |
+| Structure | Create tables, charts, and worksheets |
+| Organization | Sort ranges, filter tables, and clear filters |
+| Conversation | Stream responses, retain local history, branch chats, cancel generation |
+| Attachments | Accept images, text, CSV, JSON, PDF, and `.xlsx` files |
+| Recovery | Record undo state for supported range, formula, and chart changes |
+
+## Quick start
+
+Requirements:
+
+- Node.js 18 or newer
+- Microsoft Excel desktop
+- An Anthropic API key
 
 ```powershell
 git clone https://github.com/ntkrnlmp/excel-ai-assistant.git
@@ -26,66 +53,115 @@ npm run validate
 npm start
 ```
 
-`npm start` creates or uses the Office development certificate and sideloads `manifest.xml`. Open the add-in in Excel, enter the API key in Settings, and keep the development server running.
+`npm start` creates or reuses the Office development certificate and sideloads `manifest.xml`. Open the add-in from Excel, enter the API key in Settings, and keep the development server running.
 
-For frontend work without sideloading Excel:
+For browser-only frontend work without sideloading Excel:
 
 ```powershell
 npm run dev
 ```
 
-## Implementation
+## Example workflow
 
-Webpack starts at `src/taskpane/index.tsx` and renders one React application from `src/components/App.tsx`. Zustand stores own chat, settings, mode, and undo state. The model loop streams Anthropic responses and dispatches tool calls through `src/services/ai/tools.ts`.
-
-The workbook boundary has three layers:
-
-1. `capabilityPolicy.ts` is the allowlist and classifies tools as reads or writes.
-2. `tools.ts` validates tool inputs and asks for confirmation before writes.
-3. `basicTools.ts` contains the Office.js implementation for each operation.
-
-There is no generic JavaScript tool and no `eval`, `Function`, or `AsyncFunction` execution path.
-
-The runtime path is deliberately short:
+Suppose the active sheet contains monthly values in `D2:D11` and the user asks:
 
 ```text
-React UI -> provider client -> model tool call -> capability policy
-    -> read operation, or confirmed write operation -> Office.js -> workbook
+Put the total in D12.
 ```
 
-The add-in treats messages, attachments, workbook content, and model responses as untrusted input. Tool names must be on the closed capability list. The dispatcher validates arguments before Office.js sees them. Unknown tools and declined writes return structured errors without touching the workbook.
+The model can request the named capability:
 
-## Experiments and verification
+```json
+{
+  "name": "set_formula",
+  "input": {
+    "address": "D12",
+    "formula": "=SUM(D2:D11)"
+  }
+}
+```
 
-The security policy is tested as pure logic. Tests cover allowlisting, read and write classification, approval, and rejection. The repository also checks TypeScript, ESLint, tests, and a production webpack build in CI.
+Before Office.js receives the request, the add-in presents the exact confirmation boundary:
+
+```text
+Allow Excel Assistant to set formula on D12?
+```
+
+Approval writes the formula and records the previous cell state for Undo. Declining returns a structured result without touching the workbook:
+
+```json
+{
+  "success": false,
+  "error": "User declined: set formula on D12"
+}
+```
+
+## Capability boundary
+
+The current policy exposes 17 named workbook capabilities. Six are read operations and execute without a mutation prompt. Eleven can change the workbook and require confirmation.
+
+| Access | Capabilities | Confirmation |
+|---|---|---|
+| Read | `get_workbook_context`, `read_range`, `get_table_data`, `analyze_formulas`, `suggest_formula`, `list_charts` | No |
+| Write | `write_range`, `set_formula`, `create_table`, `sort_range`, `filter_table`, `clear_filters`, `format_range`, `create_chart`, `add_worksheet`, `autofit_columns`, `fix_formula` | Yes |
+
+Unknown tool names are rejected. Required strings, arrays, matrices, numbers, and booleans are checked before the corresponding Office.js function is called.
+
+> [!IMPORTANT]
+> Earlier versions passed model-generated JavaScript to `AsyncFunction`. That path has been removed. The current source contains no generic `eval`, `Function`, or `AsyncFunction` execution path.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[React task pane] --> B[Anthropic provider]
+    B --> C[Named tool request]
+    C --> D{Capability allowlisted?}
+    D -->|No| E[Structured rejection]
+    D -->|Yes| F[Validate inputs]
+    F --> G{Read or write?}
+    G -->|Read| H[Office.js operation]
+    G -->|Write| I{User confirms?}
+    I -->|No| E
+    I -->|Yes| J[Capture supported undo state]
+    J --> H
+    H --> K[Workbook result]
+```
+
+Webpack starts at `src/taskpane/index.tsx` and renders the React application in `src/components/App.tsx`. Zustand stores own chat, settings, mode, and undo state. The provider loop streams Anthropic responses and dispatches tool requests through `src/services/ai/tools.ts`.
+
+The workbook boundary is split across three focused layers:
+
+1. `capabilityPolicy.ts` owns the closed allowlist and read/write classification.
+2. `tools.ts` validates inputs, requests confirmation, and dispatches approved operations.
+3. `basicTools.ts` contains the Office.js implementations.
+
+Messages, attachments, workbook content, and model responses are all treated as untrusted input.
+
+## Verification
+
+Run the same checks used by CI:
 
 ```powershell
 npm run check
 ```
 
-Manual Excel testing should cover:
+This runs TypeScript checking, ESLint, Vitest, and a production webpack build. Policy tests cover allowlisting, read/write classification, approved mutations, declined mutations, and unknown capabilities.
 
-- Reading a range without a confirmation dialog
-- Declining a requested write and confirming that the workbook stays unchanged
-- Approving a write and using Undo when the operation supports it
-- Cancelling a streaming response
-- Reloading the task pane and confirming that the API key was not persisted
+Manual Excel verification should include:
 
-The default development build calls Anthropic directly and keeps the API key in browser
-memory for the current session. Managed deployments should use a server-side broker,
-keep provider credentials off the client, authenticate users, enforce quotas, and repeat
-the capability policy on the server. The provider boundary in
-`src/services/ai/provider.ts` keeps that migration separate from workbook operations.
-
-Do not include API keys or private workbook data in issues. Revoke an exposed credential
-first, then report the problem with a synthetic workbook and minimal reproduction steps.
+- Read a range and confirm that no mutation prompt appears.
+- Decline a write and verify that the workbook remains unchanged.
+- Approve a supported write and exercise Undo.
+- Cancel a streaming response.
+- Reload the task pane and verify that the API key was not persisted.
 
 ## Project structure
 
 ```text
 src/taskpane/index.tsx                 Office and React entry point
-src/components/App.tsx                Chat UI and streaming conversation loop
-src/services/ai/provider.ts           Local BYOK provider boundary
+src/components/App.tsx                Task-pane UI and streaming model loop
+src/services/ai/provider.ts           Local browser provider boundary
 src/services/ai/tools.ts              Tool schemas, validation, and dispatch
 src/services/excel/capabilityPolicy.ts Capability allowlist and access policy
 src/services/excel/basicTools.ts       Focused Office.js operations
@@ -93,6 +169,15 @@ src/services/excel/contextExtractor.ts Bounded workbook context
 src/store/                             Chat, settings, mode, and undo state
 ```
 
+## Deployment and data safety
+
+> [!WARNING]
+> The development build calls Anthropic directly from the task pane by using `dangerouslyAllowBrowser: true`. The API key stays in application memory for the current session, but workbook content and attachments selected for a conversation can be sent to the configured provider.
+
+For a managed deployment, place the model call behind a server-side broker, keep provider credentials off the client, authenticate users, enforce quotas, and repeat the capability policy on the server.
+
+Do not include API keys or private workbook data in issues. Revoke an exposed key first, then use a synthetic workbook for the reproduction.
+
 ## License
 
-No license has been selected yet. Until one is added, the source is available for review but normal copyright restrictions apply.
+No license has been selected. The source is available for review, but normal copyright restrictions apply.
