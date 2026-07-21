@@ -9,10 +9,6 @@ import {
   WorkbookContext,
   SheetInfo,
   TableInfo,
-  PivotTableInfo,
-  ChartInfo,
-  NamedRangeInfo,
-  SelectionInfo
 } from '../../types/excel';
 
 /**

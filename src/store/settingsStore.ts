@@ -73,8 +73,12 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'excel-ai-settings',
+      version: 1,
+      migrate: (persistedState) => ({
+        ...(persistedState as SettingsState),
+        apiKey: '',
+      }),
       partialize: (state) => ({
-        apiKey: state.apiKey,
         selectedModel: state.selectedModel,
         enableThinking: state.enableThinking,
         theme: state.theme,

@@ -19,8 +19,9 @@ KORACI:
 NAPOMENA O API KLJUCU:
 - Trebas Anthropic API kljuc za koristenje
 - Mozes ga dobiti na: https://console.anthropic.com
-- API kljuc se cuva lokalno na tvom racunaru
-- Nikada se ne salje nikome osim Anthropic-u
+- API kljuc ostaje u memoriji samo dok je task pane otvoren
+- Lokalni BYOK build salje kljuc direktno Anthropic-u
+- Kod koji se izvrsava u add-inu moze procitati kljuc, zato koristi ogranicen razvojni kljuc
 
 
 PROBLEMI?

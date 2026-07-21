@@ -446,14 +446,15 @@ export const useChatStore = create<ChatState>()(
           }
 
           let lastId = messageId;
-          while (true) {
-            const children = Array.from(allMessages.values())
-              .filter(m => m.parentId === lastId)
-              .sort((a, b) => b.timestamp - a.timestamp);
-
-            if (children.length === 0) break;
+          let children = Array.from(allMessages.values())
+            .filter(m => m.parentId === lastId)
+            .sort((a, b) => b.timestamp - a.timestamp);
+          while (children.length > 0) {
             newPath.push(children[0].id);
             lastId = children[0].id;
+            children = Array.from(allMessages.values())
+              .filter(m => m.parentId === lastId)
+              .sort((a, b) => b.timestamp - a.timestamp);
           }
 
           return { activePath: newPath };

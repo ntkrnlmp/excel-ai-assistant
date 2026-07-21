@@ -1,15 +1,13 @@
-/**
- * Tool Definitions for Claude
- *
- * These are the tools Claude can use to interact with Excel.
- * The main star is `execute_excel_code` which gives full API access.
- */
-
-import Anthropic from '@anthropic-ai/sdk';
-import { executeCodeWithRetry } from '../excel/codeExecutor';
-import { extractWorkbookContext, readRangeData, getTableData } from '../excel/contextExtractor';
+import type Anthropic from '@anthropic-ai/sdk';
+import { extractWorkbookContext, getTableData } from '../excel/contextExtractor';
 import * as basicTools from '../excel/basicTools';
 import { useUndoStore, captureRangeState } from '../../store/undoStore';
+import {
+  describeCapability,
+  isWorkbookCapability,
+  requiresConfirmation,
+  type WorkbookCapability,
+} from '../excel/capabilityPolicy';
 
 // Helper to get active sheet name
 async function getActiveSheetName(): Promise<string> {
@@ -23,56 +21,6 @@ async function getActiveSheetName(): Promise<string> {
 
 // Tool definitions for Claude
 export const toolDefinitions: Anthropic.Tool[] = [
-  // ============================================
-  // THE MAIN TOOL - Full Code Execution
-  // ============================================
-  {
-    name: 'execute_excel_code',
-    description: `Execute Office.js JavaScript code directly in Excel. This is your main tool for complex operations.
-
-The code runs inside Excel.run() with access to:
-- \`context\` - The Excel.RequestContext
-- \`Excel\` - The Excel namespace with all enums and types
-- \`console\` - For logging (logs are captured and returned)
-
-IMPORTANT PATTERNS:
-1. Always use \`await context.sync()\` after queuing operations
-2. Use \`range.load("property")\` before reading properties
-3. Values are always 2D arrays: [[row1], [row2]]
-4. Return data you want to see in the result
-
-Example - Read and transform data:
-\`\`\`
-const sheet = context.workbook.worksheets.getActiveWorksheet();
-const range = sheet.getRange("A1:D100");
-range.load("values");
-await context.sync();
-
-// Transform data
-const filtered = range.values.filter(row => row[1] > 100);
-console.log(\`Found \${filtered.length} rows\`);
-
-return filtered;
-\`\`\``,
-    input_schema: {
-      type: 'object' as const,
-      properties: {
-        code: {
-          type: 'string',
-          description: 'The Office.js code to execute. Do not include Excel.run() wrapper - it is added automatically.'
-        },
-        description: {
-          type: 'string',
-          description: 'Brief description of what this code does (for logging)'
-        }
-      },
-      required: ['code', 'description']
-    }
-  },
-
-  // ============================================
-  // CONTEXT TOOLS - Get workbook information
-  // ============================================
   {
     name: 'get_workbook_context',
     description: 'Get full context about the current workbook: sheets, tables, charts, pivot tables, selection, etc. Call this first to understand what you\'re working with.',
@@ -457,39 +405,71 @@ Good for:
 /**
  * Execute a tool call from Claude.
  */
+export interface ToolExecutionOptions {
+  confirmMutation?: (description: string) => boolean | Promise<boolean>;
+}
+
+export interface CapabilityAuthorization {
+  allowed: boolean;
+  reason?: string;
+}
+
+export async function authorizeCapability(
+  capability: WorkbookCapability,
+  input: Record<string, unknown>,
+  options: ToolExecutionOptions = {},
+): Promise<CapabilityAuthorization> {
+  if (!requiresConfirmation(capability)) {
+    return { allowed: true };
+  }
+
+  const confirmMutation = options.confirmMutation ?? defaultMutationConfirmation;
+  const description = describeCapability(capability, input);
+  const approved = await confirmMutation(`Allow Excel Assistant to ${description}?`);
+  return approved
+    ? { allowed: true }
+    : { allowed: false, reason: `User declined: ${description}` };
+}
+
 export async function executeTool(
   toolName: string,
-  toolInput: Record<string, any>
-): Promise<any> {
-  switch (toolName) {
-    // Main code execution tool
-    case 'execute_excel_code':
-      return await executeCodeWithRetry({
-        code: toolInput.code,
-        description: toolInput.description
-      });
+  toolInput: Record<string, unknown>,
+  options: ToolExecutionOptions = {},
+): Promise<unknown> {
+  if (!isWorkbookCapability(toolName)) {
+    return { success: false, error: `Unknown tool: ${toolName}` };
+  }
 
+  const confirmation = await authorizeCapability(toolName, toolInput, options);
+  if (!confirmation.allowed) {
+    return { success: false, error: confirmation.reason };
+  }
+
+  switch (toolName) {
     // Context tools
     case 'get_workbook_context':
       return await extractWorkbookContext();
 
     case 'read_range':
-      return await basicTools.readRange(toolInput.address, toolInput.sheet);
+      return await basicTools.readRange(requiredString(toolInput, 'address'), optionalString(toolInput, 'sheet'));
 
     case 'get_table_data':
-      return await getTableData(toolInput.tableName, { maxRows: toolInput.maxRows });
+      return await getTableData(requiredString(toolInput, 'tableName'), { maxRows: optionalNumber(toolInput, 'maxRows') });
 
     // Convenience tools with undo support
     case 'write_range': {
-      const sheetName = toolInput.sheet || await getActiveSheetName();
-      const prevState = await captureRangeState(sheetName, toolInput.address);
-      const result = await basicTools.writeRange(toolInput.address, toolInput.values, toolInput.sheet);
+      const address = requiredString(toolInput, 'address');
+      const sheet = optionalString(toolInput, 'sheet');
+      const values = requiredMatrix(toolInput, 'values');
+      const sheetName = sheet || await getActiveSheetName();
+      const prevState = await captureRangeState(sheetName, address);
+      const result = await basicTools.writeRange(address, values, sheet);
       if (result.success !== false && prevState) {
         useUndoStore.getState().pushUndo({
-          description: `Upisao u ${toolInput.address}`,
+          description: `Upisao u ${address}`,
           type: 'write',
           sheetName,
-          address: toolInput.address,
+          address,
           previousValues: prevState.values,
           previousFormulas: prevState.formulas,
         });
@@ -498,15 +478,17 @@ export async function executeTool(
     }
 
     case 'set_formula': {
-      const sheetName = toolInput.sheet || await getActiveSheetName();
-      const prevState = await captureRangeState(sheetName, toolInput.address);
-      const result = await basicTools.setFormula(toolInput.address, toolInput.formula, toolInput.sheet);
+      const address = requiredString(toolInput, 'address');
+      const sheet = optionalString(toolInput, 'sheet');
+      const sheetName = sheet || await getActiveSheetName();
+      const prevState = await captureRangeState(sheetName, address);
+      const result = await basicTools.setFormula(address, requiredString(toolInput, 'formula'), sheet);
       if (result.success !== false && prevState) {
         useUndoStore.getState().pushUndo({
-          description: `Postavio formulu na ${toolInput.address}`,
+          description: `Postavio formulu na ${address}`,
           type: 'formula',
           sheetName,
-          address: toolInput.address,
+          address,
           previousValues: prevState.values,
           previousFormulas: prevState.formulas,
         });
@@ -516,38 +498,55 @@ export async function executeTool(
 
     case 'create_table':
       return await basicTools.createTable(
-        toolInput.address,
-        toolInput.tableName,
-        toolInput.hasHeaders ?? true,
-        toolInput.sheet
+        requiredString(toolInput, 'address'),
+        requiredString(toolInput, 'tableName'),
+        optionalBoolean(toolInput, 'hasHeaders') ?? true,
+        optionalString(toolInput, 'sheet'),
       );
 
     case 'sort_range':
-      return await basicTools.sortRange(toolInput.address, toolInput.sortBy, toolInput.sheet);
+      return await basicTools.sortRange(
+        requiredString(toolInput, 'address'),
+        requiredValue(toolInput, 'sortBy') as Parameters<typeof basicTools.sortRange>[1],
+        optionalString(toolInput, 'sheet'),
+      );
 
     case 'filter_table':
-      return await basicTools.filterTable(toolInput.tableName, toolInput.columnName, toolInput.values);
+      return await basicTools.filterTable(
+        requiredString(toolInput, 'tableName'),
+        requiredString(toolInput, 'columnName'),
+        requiredStringArray(toolInput, 'values'),
+      );
 
     case 'clear_filters':
-      return await basicTools.clearFilters(toolInput.tableName);
+      return await basicTools.clearFilters(requiredString(toolInput, 'tableName'));
 
     case 'format_range':
-      return await basicTools.formatRange(toolInput.address, toolInput.format, toolInput.sheet);
+      return await basicTools.formatRange(
+        requiredString(toolInput, 'address'),
+        requiredValue(toolInput, 'format') as Parameters<typeof basicTools.formatRange>[1],
+        optionalString(toolInput, 'sheet'),
+      );
 
     case 'create_chart': {
-      const sheetName = toolInput.sheet || await getActiveSheetName();
+      const sheet = optionalString(toolInput, 'sheet');
+      const chartType = requiredString(toolInput, 'chartType') as Parameters<typeof basicTools.createChart>[1];
+      const sheetName = sheet || await getActiveSheetName();
       const result = await basicTools.createChart(
-        toolInput.dataRange,
-        toolInput.chartType,
-        toolInput.title,
-        toolInput.sheet
+        requiredString(toolInput, 'dataRange'),
+        chartType,
+        optionalString(toolInput, 'title'),
+        sheet,
       );
-      if (result.success && result.data?.chartName) {
+      const chartName = result.data && typeof result.data.chartName === 'string'
+        ? result.data.chartName
+        : undefined;
+      if (result.success && chartName) {
         useUndoStore.getState().pushUndo({
-          description: `Kreirao ${toolInput.chartType} grafikon`,
+          description: `Kreirao ${chartType} grafikon`,
           type: 'chart',
           sheetName,
-          createdObjectName: result.data.chartName,
+          createdObjectName: chartName,
           createdObjectType: 'chart',
         });
       }
@@ -555,26 +554,93 @@ export async function executeTool(
     }
 
     case 'add_worksheet':
-      return await basicTools.addWorksheet(toolInput.name);
+      return await basicTools.addWorksheet(optionalString(toolInput, 'name'));
 
     case 'autofit_columns':
-      return await basicTools.autoFitColumns(toolInput.address, toolInput.sheet);
+      return await basicTools.autoFitColumns(requiredString(toolInput, 'address'), optionalString(toolInput, 'sheet'));
 
     // Formula helper tools
     case 'analyze_formulas':
-      return await basicTools.analyzeFormulas(toolInput.address, toolInput.sheet);
+      return await basicTools.analyzeFormulas(requiredString(toolInput, 'address'), optionalString(toolInput, 'sheet'));
 
     case 'fix_formula':
-      return await basicTools.setFormula(toolInput.address, toolInput.newFormula, toolInput.sheet);
+      return await basicTools.setFormula(
+        requiredString(toolInput, 'address'),
+        requiredString(toolInput, 'newFormula'),
+        optionalString(toolInput, 'sheet'),
+      );
 
     case 'suggest_formula':
       // This tool is mainly for AI to understand intent - it returns context for AI to generate formula
-      return await basicTools.getFormulaContext(toolInput.targetCell, toolInput.dataRange, toolInput.sheet);
+      return await basicTools.getFormulaContext(
+        requiredString(toolInput, 'targetCell'),
+        requiredString(toolInput, 'dataRange'),
+        optionalString(toolInput, 'sheet'),
+      );
 
     case 'list_charts':
-      return await basicTools.listCharts(toolInput.sheet);
+      return await basicTools.listCharts(optionalString(toolInput, 'sheet'));
 
     default:
       return { success: false, error: `Unknown tool: ${toolName}` };
   }
+}
+
+function defaultMutationConfirmation(description: string): boolean {
+  return typeof window !== 'undefined' && window.confirm(description);
+}
+
+function requiredValue(input: Record<string, unknown>, key: string): unknown {
+  const value = input[key];
+  if (value === undefined || value === null) {
+    throw new Error(`Missing required tool input: ${key}`);
+  }
+  return value;
+}
+
+function requiredString(input: Record<string, unknown>, key: string): string {
+  const value = requiredValue(input, key);
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Tool input ${key} must be a non-empty string`);
+  }
+  return value;
+}
+
+function optionalString(input: Record<string, unknown>, key: string): string | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new Error(`Tool input ${key} must be a string`);
+  return value;
+}
+
+function optionalNumber(input: Record<string, unknown>, key: string): number | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`Tool input ${key} must be a finite number`);
+  }
+  return value;
+}
+
+function optionalBoolean(input: Record<string, unknown>, key: string): boolean | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new Error(`Tool input ${key} must be a boolean`);
+  return value;
+}
+
+function requiredStringArray(input: Record<string, unknown>, key: string): string[] {
+  const value = requiredValue(input, key);
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw new Error(`Tool input ${key} must be an array of strings`);
+  }
+  return value;
+}
+
+function requiredMatrix(input: Record<string, unknown>, key: string): unknown[][] {
+  const value = requiredValue(input, key);
+  if (!Array.isArray(value) || !value.every(Array.isArray)) {
+    throw new Error(`Tool input ${key} must be a two-dimensional array`);
+  }
+  return value;
 }

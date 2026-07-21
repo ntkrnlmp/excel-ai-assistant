@@ -2,7 +2,7 @@
  * Basic Convenience Tools
  *
  * Simple tools for common operations. These don't require Claude to write
- * full Office.js code - they're shortcuts for frequent tasks.
+ * They provide typed shortcuts for the workbook operations exposed to the model.
  */
 
 import { ToolResult } from '../../types/excel';

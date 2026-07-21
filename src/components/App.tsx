@@ -6,7 +6,7 @@
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -51,12 +51,12 @@ import { CodeBlock, InlineCode } from './ui/CodeBlock';
 import { SheetsBar } from './SheetsBar';
 import { useSettingsStore } from '../store/settingsStore';
 import { useModeStore } from '../store/modeStore';
-import { useChatStore, Message, TimelineEntry, ActivityItem, Attachment, Conversation } from '../store/chatStore';
+import { useChatStore, Message, TimelineEntry, Attachment, Conversation } from '../store/chatStore';
 import { MODELS } from '../runtime/types';
 import { extractWorkbookContext } from '../services/excel/contextExtractor';
 import { toolDefinitions, executeTool } from '../services/ai/tools';
+import { createBrowserProvider } from '../services/ai/provider';
 import type { WorkbookContext } from '../types/excel';
-import * as XLSX from 'xlsx';
 
 type ThinkingMode = 'nisko' | 'srednje' | 'visoko';
 
@@ -181,7 +181,7 @@ function TextBlockView({ content, isStreaming }: { content: string; isStreaming?
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          code({ node, inline, className, children, ...props }: any) {
+          code({ inline, className, children }: any) {
             const match = /language-(\w+)/.exec(className || '');
             const language = match ? match[1] : undefined;
             const codeString = String(children).replace(/\n$/, '');
@@ -383,7 +383,6 @@ Wrap your summary in <summary></summary> tags.`;
 
 // Bosnian tool names for display
 const TOOL_NAMES_BS: Record<string, string> = {
-  'execute_excel_code': 'Izvršavanje koda',
   'get_workbook_context': 'Čitanje konteksta',
   'read_range': 'Čitanje podataka',
   'get_table_data': 'Čitanje tabele',
@@ -422,14 +421,9 @@ const SYSTEM_PROMPT_BASE = `You are an expert Excel AI assistant. Be decisive an
 You receive minimal context (just sheet/table names). Use tools to explore:
 1. If you need table structure → get_table_data (reads headers + few rows)
 2. If you need cell values → read_range (only what you need)
-3. For operations (format, chart, formula) → execute directly, no reading needed
+3. For operations, use only the declared workbook tools
 
 NEVER read data unless analysis requires it. Formatting, charts, formulas work with addresses.
-
-## CODE RULES
-Code runs in async function with: context, Excel, console, await.
-Pattern: get range → load props → await context.sync() → read/modify.
-Use getRange("A1:B10") not getRange("A1", "B10").
 
 ## EFFICIENCY
 - Format table? Just format the range address
@@ -438,7 +432,8 @@ Use getRange("A1:B10") not getRange("A1", "B10").
 - Only read when: analyzing data, lookups, user asks to see values
 
 ## BEHAVIOR
-- Execute immediately
+- Explain workbook changes before requesting them
+- The user must approve every write operation
 - Use Excel formulas over manual calculation
 - Write brief summary before each tool
 - Respond in user's language
@@ -543,7 +538,7 @@ export function App() {
   const [showThinkingMenu, setShowThinkingMenu] = useState(false);
   const [thinkingMode, setThinkingMode] = useState<ThinkingMode>('srednje');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [isCompacting, setIsCompacting] = useState(false);
+  const [, setIsCompacting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
   const [isDragging, setIsDragging] = useState(false);
@@ -643,8 +638,19 @@ export function App() {
       });
     }
 
-    // Excel files - import into current workbook (not sent to API)
-    if (mimeType.includes('spreadsheet') || name.endsWith('.xlsx') || name.endsWith('.xls')) {
+    if (name.toLowerCase().endsWith('.xls')) {
+      return {
+        id,
+        type: 'excel',
+        name,
+        mimeType,
+        data: `[Unsupported workbook format: ${name}. Save it as .xlsx and try again.]`,
+        preview: `Excel: ${name} (unsupported .xls format)`,
+      };
+    }
+
+    // Excel files are imported with Office.js and are not sent to the provider.
+    if (name.toLowerCase().endsWith('.xlsx')) {
       return new Promise((resolve) => {
         const reader = new FileReader();
         reader.onerror = () => {
@@ -660,57 +666,15 @@ export function App() {
         reader.onload = () => {
           const importExcel = async () => {
             try {
-              const data = new Uint8Array(reader.result as ArrayBuffer);
-              const workbook = XLSX.read(data, { type: 'array' });
-              const sheetNames = workbook.SheetNames;
-
-              // Track actual sheet names created (may differ from original due to renaming)
-              const createdSheetNames: string[] = [];
-
-              // Import sheets into current Excel workbook via Office.js
-              await Excel.run(async (context) => {
-                const currentWorkbook = context.workbook;
-                const existingSheets = currentWorkbook.worksheets;
-                existingSheets.load('items/name');
+              const dataUrl = reader.result;
+              if (typeof dataUrl !== 'string' || !dataUrl.includes(',')) {
+                throw new Error('Excel file could not be encoded');
+              }
+              const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+              const createdSheetNames = await Excel.run(async (context) => {
+                const inserted = context.workbook.insertWorksheetsFromBase64(base64);
                 await context.sync();
-
-                const existingNames = existingSheets.items.map(s => s.name.toLowerCase());
-
-                for (const sheetName of sheetNames) {
-                  const sheet = workbook.Sheets[sheetName];
-                  const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as unknown[][];
-
-                  if (jsonData.length === 0) continue;
-
-                  // Create unique sheet name (max 31 chars for Excel)
-                  let baseName = sheetName.slice(0, 28);
-                  let newSheetName = baseName;
-                  let counter = 1;
-                  while (existingNames.includes(newSheetName.toLowerCase())) {
-                    newSheetName = `${baseName}_${counter++}`;
-                  }
-                  existingNames.push(newSheetName.toLowerCase());
-                  createdSheetNames.push(newSheetName); // Track actual name
-
-                  const newSheet = currentWorkbook.worksheets.add(newSheetName);
-
-                  // Write data to the new sheet
-                  const numRows = jsonData.length;
-                  const numCols = Math.max(...jsonData.map(row => (row as unknown[]).length), 1);
-
-                  // Pad rows to have equal columns and handle null/undefined
-                  const paddedData = jsonData.map(row => {
-                    const r = (row as unknown[]).map(cell => cell ?? '');
-                    while (r.length < numCols) r.push('');
-                    return r;
-                  });
-
-                  if (numRows > 0 && numCols > 0) {
-                    const range = newSheet.getRangeByIndexes(0, 0, numRows, numCols);
-                    range.values = paddedData;
-                  }
-                }
-                await context.sync();
+                return inserted.value;
               });
 
               // Track uploaded Excel file with ACTUAL created sheet names
@@ -742,7 +706,7 @@ export function App() {
           };
           importExcel();
         };
-        reader.readAsArrayBuffer(file);
+        reader.readAsDataURL(file);
       });
     }
 
@@ -942,7 +906,7 @@ export function App() {
         workbookContext = '(Excel context unavailable)';
       }
 
-      const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+      const client = createBrowserProvider({ apiKey });
       const modelConfig = MODELS[selectedModel];
       const useTools = mode === 'agentic';
       const thinkingConfig = modelConfig.supportsThinking ? getThinkingConfig() : null;
@@ -1398,31 +1362,6 @@ export function App() {
     setAttachments([]);
     await sendMessage(currentInput, parentMsg?.id || null, undefined, currentAttachments.length > 0 ? currentAttachments : undefined);
   }, [editingMessageId, messages, input, attachments, switchToBranch, clearMessages, sendMessage]);
-
-  // Rollback to before this assistant message (go to the preceding user message)
-  const handleRollback = useCallback((msg: Message) => {
-    // Find the index of this assistant message
-    const msgIndex = messages.findIndex(m => m.id === msg.id);
-    if (msgIndex < 0) return;
-
-    // Get the user message that preceded this assistant message
-    // The parent is the message before this one in the conversation
-    const parentMsg = msgIndex > 0 ? messages[msgIndex - 1] : null;
-
-    if (parentMsg && parentMsg.role === 'user') {
-      // Switch to the parent of the user message (grand-parent of assistant)
-      const grandParentIndex = msgIndex - 2;
-      if (grandParentIndex >= 0) {
-        switchToBranch(messages[grandParentIndex].id);
-      } else {
-        // The user message was the first, clear all
-        clearMessages();
-      }
-    } else if (parentMsg) {
-      // Parent is not a user message (shouldn't happen normally)
-      switchToBranch(parentMsg.id);
-    }
-  }, [messages, switchToBranch, clearMessages]);
 
   const handleCopy = (msg: Message) => {
     let textToCopy = msg.content;
@@ -1935,6 +1874,9 @@ export function App() {
                 <div className="field">
                   <label>API Ključ</label>
                   <input type="password" placeholder="sk-ant-..." value={apiKey} onChange={(e) => useSettingsStore.getState().setApiKey(e.target.value)} />
+                  <p className="settings-hint">
+                    Local BYOK mode sends this key directly to Anthropic. It stays in memory for this session and is visible to code running in the add-in.
+                  </p>
                 </div>
               </div>
             </motion.div>

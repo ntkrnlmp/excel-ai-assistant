@@ -61,27 +61,13 @@ export interface SelectionInfo {
   sheet: string;
   rowCount: number;
   columnCount: number;
-  preview: any[][] | null; // First few rows of data
-}
-
-// Code execution types
-export interface CodeExecutionRequest {
-  code: string;
-  description: string;
-}
-
-export interface CodeExecutionResult {
-  success: boolean;
-  result?: any;
-  error?: string;
-  logs: string[];
-  executionTimeMs: number;
+  preview: unknown[][] | null; // First few rows of data
 }
 
 // Tool types
 export interface ToolResult {
   success: boolean;
-  data?: any;
+  data?: Record<string, unknown>;
   error?: string;
   message?: string;
 }

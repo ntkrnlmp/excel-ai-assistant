@@ -25,7 +25,7 @@ interface SheetsBarProps {
   onRemoveFile?: (fileName: string) => void;
 }
 
-export function SheetsBar({ uploadedFiles, currentSelection, onSelectionChange, onRemoveFile }: SheetsBarProps) {
+export function SheetsBar({ uploadedFiles, onSelectionChange, onRemoveFile }: SheetsBarProps) {
   const [sheets, setSheets] = useState<SheetInfo[]>([]);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
 
