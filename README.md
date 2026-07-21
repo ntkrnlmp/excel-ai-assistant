@@ -71,17 +71,14 @@ Manual Excel testing should cover:
 - Cancelling a streaming response
 - Reloading the task pane and confirming that the API key was not persisted
 
-## Limitations
+The default development build calls Anthropic directly and keeps the API key in browser
+memory for the current session. Managed deployments should use a server-side broker,
+keep provider credentials off the client, authenticate users, enforce quotas, and repeat
+the capability policy on the server. The provider boundary in
+`src/services/ai/provider.ts` keeps that migration separate from workbook operations.
 
-The default build is BYOK and calls Anthropic directly from the task pane. The credential is held in browser memory, so scripts running in the add-in can read it. This is acceptable for local development with a restricted key, but it is not a suitable production secret-management design.
-
-Confirmation is per tool call. A long task can produce several prompts, and users still need to inspect the requested target before approving it. Undo coverage is not complete for every Office.js operation. The add-in also depends on Excel desktop behavior that unit tests cannot reproduce, so release testing still requires a real workbook.
-
-For a managed deployment, put a server-side broker in front of the provider, keep credentials off the client, authenticate users, enforce quotas, and repeat the capability policy on the server. The provider construction is isolated in `src/services/ai/provider.ts` so that migration does not require rewriting the workbook layer.
-
-Do not restore the former `execute_excel_code` path. Compiling model output with `AsyncFunction` and screening strings with regular expressions does not constrain what the generated program can do. The named capability layer is intentionally less flexible because each operation can be reviewed and tested.
-
-Do not include API keys or private workbook data in issues. Revoke an exposed credential first, then report the problem with a synthetic workbook and minimal reproduction steps.
+Do not include API keys or private workbook data in issues. Revoke an exposed credential
+first, then report the problem with a synthetic workbook and minimal reproduction steps.
 
 ## Project structure
 
